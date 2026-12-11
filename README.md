@@ -26,3 +26,32 @@ The script automatically:
 ### Exit the environment
 
     deactivate
+
+## Source Data Generation
+
+The project uses Faker to generate reproducible
+synthetic e-commerce source data.
+
+### Initial dataset
+
+| Table | Records |
+|---|---:|
+| Customers | 1,000 |
+| Products | 200 |
+| Orders | 5,000 |
+| Order Items | 10,000–15,000 |
+
+### Execute data generation
+
+Run:
+
+    bash scripts/seed_source_data.sh
+
+### Features
+
+- Deterministic data generation.
+- PostgreSQL connectivity using Psycopg 3.
+- Transaction-based loading.
+- Duplicate prevention using ON CONFLICT.
+- Referential integrity.
+- Database record count validation.    
