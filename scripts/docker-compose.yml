@@ -1,0 +1,53 @@
+services:
+
+  source-db:
+    image: postgres:16-alpine
+    container_name: commerce_source_db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: commerce_source
+      POSTGRES_USER: etl_user
+      POSTGRES_PASSWORD: ${SOURCE_DB_PASSWORD}
+
+    ports:
+      - "5433:5432"
+
+    volumes:
+      - source_db_data:/var/lib/postgresql/data
+      - ./sql/source/001_create_source_schema.sql:/docker-entrypoint-initdb.d/001_create_source_schema.sql:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U etl_user -d commerce_source"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+
+  warehouse-db:
+    image: postgres:16-alpine
+    container_name: commerce_warehouse_db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: commerce_warehouse
+      POSTGRES_USER: etl_user
+      POSTGRES_PASSWORD: ${WAREHOUSE_DB_PASSWORD}
+
+    ports:
+      - "5434:5432"
+
+    volumes:
+      - warehouse_db_data:/var/lib/postgresql/data
+      - ./sql/warehouse/001_create_warehouse_schemas.sql:/docker-entrypoint-initdb.d/001_create_warehouse_schemas.sql:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U etl_user -d commerce_warehouse"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+
+volumes:
+  source_db_data:
+  warehouse_db_data:
