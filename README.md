@@ -616,25 +616,36 @@ A timestamp column alone cannot identify hard deletes. Delete handling will requ
 
 # 9. Staging Layer
 
-**Status: Schema created; staging tables pending.**
+**Status: Implemented**
 
-The staging layer will temporarily store source records extracted during each ETL batch.
+The warehouse staging schema contains four raw incremental
+data staging tables.
 
-Database schema:
+| Source Table | Staging Table |
+|---|---|
+| source.customers | staging.stg_customers |
+| source.products | staging.stg_products |
+| source.orders | staging.stg_orders |
+| source.order_items | staging.stg_order_items |
 
-```text
-commerce_warehouse.staging
-```
+Each staging record maintains:
 
-## Responsibilities
+- batch_id: ETL execution identifier.
+- extracted_at: Extraction timestamp.
+- updated_at: Original source modification timestamp.
 
-- Receive extracted records.
-- Separate extraction from transformation.
-- Support batch-level validation.
-- Enable retries and recovery.
-- Provide traceability between source and target records.
+The composite primary key consists of the batch identifier
+and source primary key.
 
-Staging tables and their loading strategy will be documented as they are implemented.
+SQL initialization:
+
+scripts/sql/warehouse/003_create_staging_tables.sql
+
+Execution:
+
+    bash scripts/setup_staging_tables.sh
+
+Staging tables are ready for incremental extraction.
 
 ---
 
@@ -1107,7 +1118,11 @@ All new pipeline components should follow these principles.
 | 6 | Synthetic source data generation | Completed |
 | 7 | Source data quality framework | Completed |
 | 8 | Incremental extraction and watermarks | Upcoming |
-| 8.1 | ETL watermark and audit metadata | Implemented |
+| 8.1 | ETL watermark and audit metadata | Completed |
+| 8.2.1 | Staging table initialization | Completed |
+| 8.2.2 | Database connection manager | Upcoming |
+| 8.2.3 | Watermark management module | Upcoming |
+| 8.2.4 | Incremental extraction engine | Upcoming |
 | 8.2 | Incremental extraction engine | Upcoming |
 | 8.3 | Staging table loading | Upcoming |
 | 9 | Staging table implementation | Upcoming |
