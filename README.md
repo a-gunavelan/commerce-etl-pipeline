@@ -830,6 +830,39 @@ The monitoring framework should make it possible to answer:
 - Which task failed?
 - Can the pipeline be restarted safely?
 
+### ETL Metadata Management
+
+The warehouse audit schema maintains two metadata tables.
+
+**audit.etl_watermarks**
+
+Maintains a composite extraction position consisting of
+the last successful updated_at timestamp and primary key
+for each source table.
+
+**audit.etl_run_history**
+
+Maintains execution identifiers, start/end timestamps,
+pipeline status, extracted records, loaded records and
+error details.
+
+Four source entities are initialized:
+
+- customers
+- products
+- orders
+- order_items
+
+The metadata tables are created using:
+
+scripts/sql/warehouse/002_create_etl_metadata.sql
+
+Execution:
+
+    bash scripts/setup_etl_metadata.sh
+
+Status: Implemented and initialized.
+
 ---
 
 # 14. Error Handling and Recovery
@@ -1074,6 +1107,9 @@ All new pipeline components should follow these principles.
 | 6 | Synthetic source data generation | Completed |
 | 7 | Source data quality framework | Completed |
 | 8 | Incremental extraction and watermarks | Upcoming |
+| 8.1 | ETL watermark and audit metadata | Implemented |
+| 8.2 | Incremental extraction engine | Upcoming |
+| 8.3 | Staging table loading | Upcoming |
 | 9 | Staging table implementation | Upcoming |
 | 10 | Transformation framework | Upcoming |
 | 11 | Dimensional data warehouse | Upcoming |
