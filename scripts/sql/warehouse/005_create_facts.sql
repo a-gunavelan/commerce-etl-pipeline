@@ -11,8 +11,11 @@ CREATE TABLE IF NOT EXISTS warehouse.fact_order_items (
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     unit_price NUMERIC(14,2) NOT NULL CHECK (unit_price >= 0),
     discount_pct NUMERIC(7,4) NOT NULL DEFAULT 0 CHECK (discount_pct BETWEEN 0 AND 100),
+    discount_amount NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
     gross_sales_amount NUMERIC(18,2) NOT NULL CHECK (gross_sales_amount >= 0),
     net_sales_amount NUMERIC(18,2) NOT NULL CHECK (net_sales_amount >= 0),
     source_updated_at TIMESTAMPTZ NOT NULL,
-    dw_loaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    dw_loaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_fact_order_items_discount_amount
+        CHECK (discount_amount >= 0 AND discount_amount <= gross_sales_amount)
 );

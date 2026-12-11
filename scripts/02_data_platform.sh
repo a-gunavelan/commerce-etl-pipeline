@@ -110,6 +110,23 @@ apply_sql_directory() {
   [[ "$found" -eq 1 ]] || fail "No SQL migrations found in $directory"
 }
 
+run_source_temporal_integrity_repair() {
+  local repair_sql="$SCRIPT_DIR/sql/source/002_repair_temporal_integrity.sql"
+  local validation_sql="$SCRIPT_DIR/sql/validation/002_source_temporal_integrity.sql"
+  [[ -f "$repair_sql" ]] || fail "Temporal repair migration is missing: $repair_sql"
+  [[ -f "$validation_sql" ]] || fail "Temporal validation SQL is missing: $validation_sql"
+  echo "Repairing generated customer/product event chronology..."
+  "${COMPOSE[@]}" exec -T source-db psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$SOURCE_DB_NAME" < "$repair_sql"
+  echo "Validating customer/product event chronology..."
+  "${COMPOSE[@]}" exec -T source-db psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$SOURCE_DB_NAME" < "$validation_sql"
+}
+
+run_source_temporal_integrity_validation() {
+  local validation_sql="$SCRIPT_DIR/sql/validation/002_source_temporal_integrity.sql"
+  [[ -f "$validation_sql" ]] || fail "Temporal validation SQL is missing: $validation_sql"
+  "${COMPOSE[@]}" exec -T source-db psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$SOURCE_DB_NAME" < "$validation_sql"
+}
+
 case "$ACTION" in
   up)
     compose_up
@@ -130,10 +147,15 @@ case "$ACTION" in
   seed)
     [[ -f "$PROJECT_ROOT/scripts/generate_source_data.py" ]] || fail "scripts/generate_source_data.py is missing."
     "$PYTHON" scripts/generate_source_data.py
+    run_source_temporal_integrity_repair
+    if [[ -f "$PROJECT_ROOT/scripts/validate_source_data.py" ]]; then
+      "$PYTHON" scripts/validate_source_data.py
+    fi
     ;;
   quality)
     [[ -f "$PROJECT_ROOT/scripts/validate_source_data.py" ]] || fail "scripts/validate_source_data.py is missing."
     "$PYTHON" scripts/validate_source_data.py
+    run_source_temporal_integrity_validation
     ;;
   bootstrap)
     compose_up
@@ -141,6 +163,7 @@ case "$ACTION" in
     apply_sql_directory warehouse-db "$WAREHOUSE_DB_NAME" "$SCRIPT_DIR/sql/warehouse"
     [[ -f "$PROJECT_ROOT/scripts/generate_source_data.py" ]] || fail "scripts/generate_source_data.py is missing."
     "$PYTHON" scripts/generate_source_data.py
+    run_source_temporal_integrity_repair
     if [[ -f "$PROJECT_ROOT/scripts/validate_source_data.py" ]]; then
       "$PYTHON" scripts/validate_source_data.py
     else

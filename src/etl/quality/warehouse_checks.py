@@ -30,6 +30,8 @@ class WarehouseQualityChecks:
             "invalid_fact_measures": """
                 SELECT COUNT(*) FROM warehouse.fact_order_items
                  WHERE quantity<=0 OR unit_price<0 OR discount_pct NOT BETWEEN 0 AND 100
+                    OR discount_amount<0 OR discount_amount>gross_sales_amount
+                    OR ABS(gross_sales_amount-net_sales_amount-discount_amount)>0.01
                     OR gross_sales_amount<0 OR net_sales_amount<0""",
             "facts_missing_dimension_references": """
                 SELECT COUNT(*) FROM warehouse.fact_order_items f
@@ -56,17 +58,20 @@ class WarehouseQualityChecks:
                 ), expected AS (
                   SELECT
                     COALESCE(SUM(ROUND((r->>'quantity')::numeric * (r->>'unit_price')::numeric, 2)), 0) AS gross,
-                    COALESCE(SUM(ROUND((r->>'quantity')::numeric * (r->>'unit_price')::numeric *
-                      (1 - COALESCE(NULLIF(r->>'discount_pct','')::numeric,
-                                    NULLIF(r->>'discount_percent','')::numeric,
-                                    NULLIF(r->>'discount','')::numeric, 0) / 100), 2)), 0) AS net
+                    COALESCE(SUM(COALESCE(NULLIF(r->>'discount_amount','')::numeric, 0)), 0) AS discount,
+                    COALESCE(SUM(
+                      ROUND((r->>'quantity')::numeric * (r->>'unit_price')::numeric, 2)
+                      - COALESCE(NULLIF(r->>'discount_amount','')::numeric, 0)
+                    ), 0) AS net
                   FROM latest
                 ), actual AS (
                   SELECT COALESCE(SUM(gross_sales_amount), 0) AS gross,
+                         COALESCE(SUM(discount_amount), 0) AS discount,
                          COALESCE(SUM(net_sales_amount), 0) AS net
                   FROM warehouse.fact_order_items
                 )
                 SELECT CASE WHEN ABS(expected.gross-actual.gross) > 0.01
+                                  OR ABS(expected.discount-actual.discount) > 0.01
                                   OR ABS(expected.net-actual.net) > 0.01
                             THEN 1 ELSE 0 END
                 FROM expected CROSS JOIN actual""",

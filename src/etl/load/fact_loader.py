@@ -9,7 +9,7 @@ from datetime import datetime
 from psycopg.types.json import Jsonb
 from psycopg.rows import dict_row
 
-from etl.transform.record_utils import calculate_sales
+from etl.transform.record_utils import calculate_sales, calculate_sales_from_discount_amount
 
 
 class FactLoader:
@@ -123,15 +123,22 @@ class FactLoader:
             product_sk = self._as_of(product_versions, int(item["product_id"]), order_moment, "product")
             quantity = int(item["quantity"])
             unit_price = Decimal(str(item["unit_price"]))
-            discount = item.get("discount_pct", item.get("discount_percent", item.get("discount", 0)))
-            gross, net, discount_pct = calculate_sales(quantity, unit_price, discount)
+            if "discount_amount" in item:
+                gross, discount_amount, net, discount_pct = calculate_sales_from_discount_amount(
+                    quantity, unit_price, item.get("discount_amount", 0)
+                )
+            else:
+                # Compatibility for source systems that expose a percentage.
+                discount = item.get("discount_pct", item.get("discount_percent", item.get("discount", 0)))
+                gross, net, discount_pct = calculate_sales(quantity, unit_price, discount)
+                discount_amount = (gross - net).quantize(Decimal("0.01"))
             status = order.get("order_status", order.get("status"))
             source_updated = max(self._as_datetime(item["updated_at"]), self._as_datetime(order["updated_at"]))
             needed_dates.add(order_date)
             fact_rows.append((
                 int(item["order_item_id"]), order_id, customer_sk, product_sk,
                 self._date_key(order_date), status, quantity, unit_price,
-                discount_pct, gross, net, source_updated,
+                discount_pct, discount_amount, gross, net, source_updated,
             ))
 
         self._ensure_dates(connection, needed_dates)
@@ -140,9 +147,9 @@ class FactLoader:
                 cursor.executemany("""
                     INSERT INTO warehouse.fact_order_items
                       (order_item_id, order_id, customer_sk, product_sk, order_date_key,
-                       order_status, quantity, unit_price, discount_pct,
+                       order_status, quantity, unit_price, discount_pct, discount_amount,
                        gross_sales_amount, net_sales_amount, source_updated_at, dw_loaded_at)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
                     ON CONFLICT (order_item_id) DO UPDATE SET
                       order_id = EXCLUDED.order_id,
                       customer_sk = EXCLUDED.customer_sk,
@@ -152,6 +159,7 @@ class FactLoader:
                       quantity = EXCLUDED.quantity,
                       unit_price = EXCLUDED.unit_price,
                       discount_pct = EXCLUDED.discount_pct,
+                      discount_amount = EXCLUDED.discount_amount,
                       gross_sales_amount = EXCLUDED.gross_sales_amount,
                       net_sales_amount = EXCLUDED.net_sales_amount,
                       source_updated_at = EXCLUDED.source_updated_at,

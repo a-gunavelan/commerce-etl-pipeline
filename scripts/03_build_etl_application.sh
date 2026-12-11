@@ -103,11 +103,43 @@ CREATE TABLE IF NOT EXISTS warehouse.fact_order_items (
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     unit_price NUMERIC(14,2) NOT NULL CHECK (unit_price >= 0),
     discount_pct NUMERIC(7,4) NOT NULL DEFAULT 0 CHECK (discount_pct BETWEEN 0 AND 100),
+    discount_amount NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
     gross_sales_amount NUMERIC(18,2) NOT NULL CHECK (gross_sales_amount >= 0),
     net_sales_amount NUMERIC(18,2) NOT NULL CHECK (net_sales_amount >= 0),
     source_updated_at TIMESTAMPTZ NOT NULL,
-    dw_loaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    dw_loaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_fact_order_items_discount_amount
+        CHECK (discount_amount >= 0 AND discount_amount <= gross_sales_amount)
 );
+SQL
+
+cat > scripts/sql/warehouse/007_add_fact_discount_amount.sql <<'SQL'
+-- Add the source's absolute line-level discount amount to existing facts.
+-- Idempotent migration; existing facts are backfilled from gross minus net.
+ALTER TABLE warehouse.fact_order_items
+    ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(18,2);
+
+UPDATE warehouse.fact_order_items
+   SET discount_amount = ROUND(gross_sales_amount - net_sales_amount, 2)
+ WHERE discount_amount IS NULL;
+
+ALTER TABLE warehouse.fact_order_items
+    ALTER COLUMN discount_amount SET DEFAULT 0,
+    ALTER COLUMN discount_amount SET NOT NULL;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'ck_fact_order_items_discount_amount'
+           AND conrelid = 'warehouse.fact_order_items'::regclass
+    ) THEN
+        ALTER TABLE warehouse.fact_order_items
+            ADD CONSTRAINT ck_fact_order_items_discount_amount
+            CHECK (discount_amount >= 0 AND discount_amount <= gross_sales_amount);
+    END IF;
+END
+$$;
 SQL
 
 cat > scripts/sql/warehouse/006_create_warehouse_indexes.sql <<'SQL'
@@ -166,7 +198,15 @@ GROUP BY product_id HAVING COUNT(*) <> 1;
 SELECT COUNT(*) AS invalid_facts
 FROM warehouse.fact_order_items
 WHERE quantity <= 0 OR unit_price < 0 OR discount_pct NOT BETWEEN 0 AND 100
+   OR discount_amount < 0 OR discount_amount > gross_sales_amount
+   OR ABS(gross_sales_amount - net_sales_amount - discount_amount) > 0.01
    OR gross_sales_amount < 0 OR net_sales_amount < 0;
+
+SELECT
+    SUM(gross_sales_amount) AS gross_sales,
+    SUM(discount_amount) AS total_discount,
+    SUM(net_sales_amount) AS net_sales
+FROM warehouse.fact_order_items;
 
 SELECT COUNT(*) AS facts_missing_dimension_keys
 FROM warehouse.fact_order_items f
@@ -242,6 +282,35 @@ def calculate_sales(quantity: Any, unit_price: Any, discount_pct: Any = 0) -> tu
     gross = (Decimal(qty) * price).quantize(cents, rounding=ROUND_HALF_UP)
     net = (gross * (Decimal("1") - discount / Decimal("100"))).quantize(cents, rounding=ROUND_HALF_UP)
     return gross, net, discount
+
+
+def calculate_sales_from_discount_amount(
+    quantity: Any, unit_price: Any, discount_amount: Any = 0
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Calculate sales when discount_amount is an absolute line-level amount.
+
+    Returns (gross, discount_amount, net, derived_discount_pct).
+    """
+    qty = int(quantity)
+    price = as_decimal(unit_price, field="unit_price")
+    discount = as_decimal(discount_amount or 0, field="discount_amount")
+    if qty <= 0:
+        raise ValueError("quantity must be greater than zero")
+    if price < 0:
+        raise ValueError("unit_price cannot be negative")
+    cents = Decimal("0.01")
+    gross = (Decimal(qty) * price).quantize(cents, rounding=ROUND_HALF_UP)
+    discount = discount.quantize(cents, rounding=ROUND_HALF_UP)
+    if discount < 0:
+        raise ValueError("discount_amount cannot be negative")
+    if discount > gross:
+        raise ValueError("discount_amount cannot exceed gross line sales")
+    net = (gross - discount).quantize(cents, rounding=ROUND_HALF_UP)
+    discount_pct = (
+        (discount / gross * Decimal("100")).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        if gross > 0 else Decimal("0.0000")
+    )
+    return gross, discount, net, discount_pct
 PYTHON
 
 cat > src/etl/transform/customer_transformer.py <<'PYTHON'
@@ -274,14 +343,23 @@ def transform_orders(rows):
 PYTHON
 cat > src/etl/transform/order_item_transformer.py <<'PYTHON'
 """Order-item validation and derived sales measures."""
-from etl.transform.record_utils import calculate_sales, require_columns
+from etl.transform.record_utils import (
+    calculate_sales,
+    calculate_sales_from_discount_amount,
+    require_columns,
+)
 
 
 def transform_order_items(rows):
     result = require_columns(rows, entity="order_items", required=("order_item_id", "order_id", "product_id", "quantity", "unit_price", "updated_at"))
     for number, row in enumerate(result, start=1):
-        discount = row.get("discount_pct", row.get("discount_percent", row.get("discount", 0)))
-        calculate_sales(row["quantity"], row["unit_price"], discount)
+        if "discount_amount" in row:
+            calculate_sales_from_discount_amount(
+                row["quantity"], row["unit_price"], row.get("discount_amount", 0)
+            )
+        else:
+            discount = row.get("discount_pct", row.get("discount_percent", row.get("discount", 0)))
+            calculate_sales(row["quantity"], row["unit_price"], discount)
     return result
 PYTHON
 
@@ -399,7 +477,7 @@ from datetime import datetime
 from psycopg.types.json import Jsonb
 from psycopg.rows import dict_row
 
-from etl.transform.record_utils import calculate_sales
+from etl.transform.record_utils import calculate_sales, calculate_sales_from_discount_amount
 
 
 class FactLoader:
@@ -513,15 +591,22 @@ class FactLoader:
             product_sk = self._as_of(product_versions, int(item["product_id"]), order_moment, "product")
             quantity = int(item["quantity"])
             unit_price = Decimal(str(item["unit_price"]))
-            discount = item.get("discount_pct", item.get("discount_percent", item.get("discount", 0)))
-            gross, net, discount_pct = calculate_sales(quantity, unit_price, discount)
+            if "discount_amount" in item:
+                gross, discount_amount, net, discount_pct = calculate_sales_from_discount_amount(
+                    quantity, unit_price, item.get("discount_amount", 0)
+                )
+            else:
+                # Compatibility for source systems that expose a percentage.
+                discount = item.get("discount_pct", item.get("discount_percent", item.get("discount", 0)))
+                gross, net, discount_pct = calculate_sales(quantity, unit_price, discount)
+                discount_amount = (gross - net).quantize(Decimal("0.01"))
             status = order.get("order_status", order.get("status"))
             source_updated = max(self._as_datetime(item["updated_at"]), self._as_datetime(order["updated_at"]))
             needed_dates.add(order_date)
             fact_rows.append((
                 int(item["order_item_id"]), order_id, customer_sk, product_sk,
                 self._date_key(order_date), status, quantity, unit_price,
-                discount_pct, gross, net, source_updated,
+                discount_pct, discount_amount, gross, net, source_updated,
             ))
 
         self._ensure_dates(connection, needed_dates)
@@ -530,9 +615,9 @@ class FactLoader:
                 cursor.executemany("""
                     INSERT INTO warehouse.fact_order_items
                       (order_item_id, order_id, customer_sk, product_sk, order_date_key,
-                       order_status, quantity, unit_price, discount_pct,
+                       order_status, quantity, unit_price, discount_pct, discount_amount,
                        gross_sales_amount, net_sales_amount, source_updated_at, dw_loaded_at)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
                     ON CONFLICT (order_item_id) DO UPDATE SET
                       order_id = EXCLUDED.order_id,
                       customer_sk = EXCLUDED.customer_sk,
@@ -542,6 +627,7 @@ class FactLoader:
                       quantity = EXCLUDED.quantity,
                       unit_price = EXCLUDED.unit_price,
                       discount_pct = EXCLUDED.discount_pct,
+                      discount_amount = EXCLUDED.discount_amount,
                       gross_sales_amount = EXCLUDED.gross_sales_amount,
                       net_sales_amount = EXCLUDED.net_sales_amount,
                       source_updated_at = EXCLUDED.source_updated_at,
@@ -584,6 +670,8 @@ class WarehouseQualityChecks:
             "invalid_fact_measures": """
                 SELECT COUNT(*) FROM warehouse.fact_order_items
                  WHERE quantity<=0 OR unit_price<0 OR discount_pct NOT BETWEEN 0 AND 100
+                    OR discount_amount<0 OR discount_amount>gross_sales_amount
+                    OR ABS(gross_sales_amount-net_sales_amount-discount_amount)>0.01
                     OR gross_sales_amount<0 OR net_sales_amount<0""",
             "facts_missing_dimension_references": """
                 SELECT COUNT(*) FROM warehouse.fact_order_items f
@@ -610,17 +698,20 @@ class WarehouseQualityChecks:
                 ), expected AS (
                   SELECT
                     COALESCE(SUM(ROUND((r->>'quantity')::numeric * (r->>'unit_price')::numeric, 2)), 0) AS gross,
-                    COALESCE(SUM(ROUND((r->>'quantity')::numeric * (r->>'unit_price')::numeric *
-                      (1 - COALESCE(NULLIF(r->>'discount_pct','')::numeric,
-                                    NULLIF(r->>'discount_percent','')::numeric,
-                                    NULLIF(r->>'discount','')::numeric, 0) / 100), 2)), 0) AS net
+                    COALESCE(SUM(COALESCE(NULLIF(r->>'discount_amount','')::numeric, 0)), 0) AS discount,
+                    COALESCE(SUM(
+                      ROUND((r->>'quantity')::numeric * (r->>'unit_price')::numeric, 2)
+                      - COALESCE(NULLIF(r->>'discount_amount','')::numeric, 0)
+                    ), 0) AS net
                   FROM latest
                 ), actual AS (
                   SELECT COALESCE(SUM(gross_sales_amount), 0) AS gross,
+                         COALESCE(SUM(discount_amount), 0) AS discount,
                          COALESCE(SUM(net_sales_amount), 0) AS net
                   FROM warehouse.fact_order_items
                 )
                 SELECT CASE WHEN ABS(expected.gross-actual.gross) > 0.01
+                                  OR ABS(expected.discount-actual.discount) > 0.01
                                   OR ABS(expected.net-actual.net) > 0.01
                             THEN 1 ELSE 0 END
                 FROM expected CROSS JOIN actual""",
@@ -855,7 +946,7 @@ cat > tests/unit/test_final_transformations.py <<'PYTHON'
 from decimal import Decimal
 import pytest
 
-from etl.transform.record_utils import attribute_hash, calculate_sales
+from etl.transform.record_utils import attribute_hash, calculate_sales, calculate_sales_from_discount_amount
 from etl.transform.customer_transformer import transform_customers
 from etl.transform.product_transformer import transform_products
 from etl.transform.order_transformer import transform_orders
@@ -877,6 +968,20 @@ def test_calculate_sales_with_percentage_discount():
     assert gross == Decimal("200.00")
     assert net == Decimal("175.00")
     assert discount == Decimal("12.5")
+
+
+def test_calculate_sales_from_absolute_line_discount_amount():
+    gross, discount_amount, net, discount_pct = calculate_sales_from_discount_amount(2, "100.00", "25.00")
+    assert gross == Decimal("200.00")
+    assert discount_amount == Decimal("25.00")
+    assert net == Decimal("175.00")
+    assert discount_pct == Decimal("12.5000")
+
+
+@pytest.mark.parametrize("discount_amount", ["-0.01", "200.01"])
+def test_calculate_sales_from_absolute_discount_rejects_invalid_amount(discount_amount):
+    with pytest.raises(ValueError, match="discount_amount"):
+        calculate_sales_from_discount_amount(2, "100.00", discount_amount)
 
 
 @pytest.mark.parametrize("args", [(0, 10, 0), (1, -1, 0), (1, 10, 101)])
@@ -908,6 +1013,19 @@ def test_order_item_transformer_validates_discount_and_measures():
 def test_order_item_transformer_rejects_invalid_discount():
     row = {"order_item_id": 1, "order_id": 2, "product_id": 3, "quantity": 2, "unit_price": "10", "discount_pct": 105, "updated_at": "t"}
     with pytest.raises(ValueError, match="discount_pct"):
+        transform_order_items([row])
+
+
+def test_order_item_transformer_uses_source_discount_amount():
+    row = {"order_item_id": 1, "order_id": 2, "product_id": 3, "quantity": 2,
+           "unit_price": "100.00", "discount_amount": "25.00", "updated_at": "t"}
+    assert transform_order_items([row]) == [row]
+
+
+def test_order_item_transformer_rejects_discount_amount_above_gross():
+    row = {"order_item_id": 1, "order_id": 2, "product_id": 3, "quantity": 2,
+           "unit_price": "100.00", "discount_amount": "200.01", "updated_at": "t"}
+    with pytest.raises(ValueError, match="discount_amount"):
         transform_order_items([row])
 PYTHON
 
@@ -969,6 +1087,7 @@ def test_failed_quality_gate_rolls_back_watermarks_and_retry_succeeds(monkeypatc
     assert retry_result["status"] == "SUCCESS"
 PYTHON
 
+if [[ ! -f .github/workflows/ci.yml ]]; then
 cat > .github/workflows/ci.yml <<'YAML'
 name: commerce-etl-ci
 
@@ -1030,8 +1149,10 @@ jobs:
       - name: Verify PostgreSQL connectivity
         run: PYTHONPATH=src pytest tests/test_database_connection.py -q
 YAML
+fi
 
 log "Writing Airflow DAG adapter"
+if [[ ! -f dags/commerce_etl_dag.py ]]; then
 cat > dags/commerce_etl_dag.py <<'PYTHON'
 """Airflow 3 TaskFlow DAG; safely importable in non-Airflow dev/test envs."""
 from __future__ import annotations
@@ -1114,6 +1235,7 @@ if dag is not None:
 
     commerce_incremental_etl_dag = commerce_incremental_etl()
 PYTHON
+fi
 
 log "Updating README with final architecture, operating instructions, and limitations"
 "$PYTHON" - <<'PYTHON'
@@ -1144,7 +1266,7 @@ Customer and product source attributes are retained in JSONB so additive source 
 
 ### SCD Type 2 and fact semantics
 
-The dimension loader rebuilds effective end dates from the durable staged source-version history, keeps surrogate keys for an existing `(business key, effective_from)` version, and enforces at most one current version per business key. Repeated batch snapshots are deduplicated by source key and `updated_at`. Facts resolve customer and product surrogate keys as of the order timestamp. The fact grain is one order item. Gross sales are `quantity * unit_price`; net sales apply `discount_pct` (or the supported `discount_percent` / `discount` alias) as a percentage from 0 to 100.
+The dimension loader rebuilds effective end dates from the durable staged source-version history, keeps surrogate keys for an existing `(business key, effective_from)` version, and enforces at most one current version per business key. Repeated batch snapshots are deduplicated by source key and `updated_at`. Facts resolve customer and product surrogate keys as of the order timestamp. The fact grain is one order item. In this source system, `discount_amount` is an absolute monetary discount for the entire order-item line: `gross_sales_amount = quantity * unit_price`; `net_sales_amount = gross_sales_amount - discount_amount`. The warehouse also stores a derived `discount_pct` for analysis; it is calculated from `discount_amount / gross_sales_amount * 100`, not used as the source discount value.
 
 ### Transaction and recovery boundary
 

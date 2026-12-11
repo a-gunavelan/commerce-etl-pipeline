@@ -1,0 +1,136 @@
+name: commerce-airflow
+
+x-airflow-common: &airflow-common
+  build:
+    context: ..
+    dockerfile: airflow/Dockerfile
+  image: commerce-airflow:3.4.0-python3.14
+  env_file:
+    - ../.env
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__CORE__FERNET_KEY: "${AIRFLOW_FERNET_KEY:?Run make airflow-secrets first}"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Kolkata
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${AIRFLOW_META_PASSWORD:?Run make airflow-secrets first}@airflow-db:5432/airflow
+    AIRFLOW__API__SECRET_KEY: "${AIRFLOW_API_SECRET_KEY:?Run make airflow-secrets first}"
+    AIRFLOW__API_AUTH__JWT_SECRET: "${AIRFLOW_JWT_SECRET:?Run make airflow-secrets first}"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "True"
+    AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
+    AIRFLOW_ADMIN_USERNAME: "${AIRFLOW_ADMIN_USERNAME:-etl_admin}"
+    AIRFLOW_ADMIN_EMAIL: "${AIRFLOW_ADMIN_EMAIL:-etl-admin@example.local}"
+    AIRFLOW_ADMIN_PASSWORD: "${AIRFLOW_ADMIN_PASSWORD:?Run make airflow-secrets first}"
+    AIRFLOW_ADMIN_FIRSTNAME: "${AIRFLOW_ADMIN_FIRSTNAME:-ETL}"
+    AIRFLOW_ADMIN_LASTNAME: "${AIRFLOW_ADMIN_LASTNAME:-Administrator}"
+    AIRFLOW_ALERT_WEBHOOK_URL: "${AIRFLOW_ALERT_WEBHOOK_URL:-}"
+    ETL_BATCH_SIZE: "${ETL_BATCH_SIZE:-1000}"
+    ETL_OVERLAP_SECONDS: "${ETL_OVERLAP_SECONDS:-300}"
+    PYTHONPATH: /opt/etl/src
+    USER: airflow
+    LOGNAME: airflow
+    TZ: Asia/Kolkata
+    # The ETL databases publish ports 5433/5434 on the Codespaces host.
+    SOURCE_DB_HOST: host.docker.internal
+    SOURCE_DB_PORT: "${SOURCE_DB_PORT:-5433}"
+    WAREHOUSE_DB_HOST: host.docker.internal
+    WAREHOUSE_DB_PORT: "${WAREHOUSE_DB_PORT:-5434}"
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - ../dags:/opt/airflow/dags:ro
+    - ../src:/opt/etl/src:ro
+    - ../config:/opt/etl/config:ro
+    - ../logs/airflow:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins:ro
+  user: "${AIRFLOW_UID:-50000}:0"
+  restart: unless-stopped
+  depends_on:
+    airflow-db:
+      condition: service_healthy
+
+services:
+  airflow-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: "${AIRFLOW_META_PASSWORD:?Run make airflow-secrets first}"
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  airflow-init:
+    <<: *airflow-common
+    restart: "no"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -euo pipefail
+        airflow db migrate
+        if airflow users list | grep -Fq "$${AIRFLOW_ADMIN_USERNAME}"; then
+          echo "Airflow administrator already exists; keeping the existing account."
+        else
+          airflow users create \
+            --username "$${AIRFLOW_ADMIN_USERNAME}" \
+            --firstname "$${AIRFLOW_ADMIN_FIRSTNAME}" \
+            --lastname "$${AIRFLOW_ADMIN_LASTNAME}" \
+            --role Admin \
+            --email "$${AIRFLOW_ADMIN_EMAIL}" \
+            --password "$${AIRFLOW_ADMIN_PASSWORD}"
+        fi
+
+  airflow-api-server:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "${AIRFLOW_HOST_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  airflow_db_data:

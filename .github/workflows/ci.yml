@@ -4,56 +4,83 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commerce-etl-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  python-tests:
+  etl-tests:
+    name: ETL unit, PostgreSQL and recovery tests
     runs-on: ubuntu-latest
-    services:
-      source-db:
-        image: postgres:16
-        env:
-          POSTGRES_DB: commerce_source
-          POSTGRES_USER: etl_user
-          POSTGRES_PASSWORD: ci_source_password
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U etl_user -d commerce_source"
-          --health-interval 5s --health-timeout 5s --health-retries 20
-      warehouse-db:
-        image: postgres:16
-        env:
-          POSTGRES_DB: commerce_warehouse
-          POSTGRES_USER: etl_user
-          POSTGRES_PASSWORD: ci_warehouse_password
-        ports:
-          - 5434:5432
-        options: >-
-          --health-cmd "pg_isready -U etl_user -d commerce_warehouse"
-          --health-interval 5s --health-timeout 5s --health-retries 20
-    env:
-      DB_USER: etl_user
-      SOURCE_DB_PASSWORD: ci_source_password
-      WAREHOUSE_DB_PASSWORD: ci_warehouse_password
-      SOURCE_DB_HOST: localhost
-      SOURCE_DB_PORT: 5433
-      SOURCE_DB_NAME: commerce_source
-      WAREHOUSE_DB_HOST: localhost
-      WAREHOUSE_DB_PORT: 5434
-      WAREHOUSE_DB_NAME: commerce_warehouse
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
-      - name: Install dependencies
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install ETL dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-      - name: Compile application
-        run: PYTHONPATH=src python -m compileall -q src tests dags
-      - name: Run unit tests
-        run: PYTHONPATH=src pytest tests/unit -q
-      - name: Verify PostgreSQL connectivity
-        run: PYTHONPATH=src pytest tests/test_database_connection.py -q
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements-dev.txt
+
+      - name: Create isolated CI environment
+        run: cp .env.example .env
+
+      - name: Bootstrap PostgreSQL and synthetic source data
+        run: bash scripts/02_data_platform.sh bootstrap
+
+      - name: Compile Python modules
+        run: PYTHONPATH=src .venv/bin/python -m compileall -q src tests dags airflow
+
+      - name: Run full test suite
+        run: bash scripts/04_project_operations.sh test
+
+      - name: Run live end-to-end idempotency and recovery tests
+        run: bash scripts/04_project_operations.sh e2e
+
+      - name: Stop CI databases and remove CI-only volumes
+        if: always()
+        run: |
+          if [[ -f .env ]]; then
+            docker compose --env-file .env -f scripts/docker-compose.yml down -v
+          fi
+
+  airflow-dag-validation:
+    name: Airflow image build and DAG import validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Create isolated Airflow environment
+        run: |
+          cp .env.example .env
+          python airflow/bootstrap_secrets.py
+
+      - name: Build Airflow image and validate DAG imports
+        run: make airflow-validate
+
+      - name: Stop Airflow validation services and remove CI-only volume
+        if: always()
+        run: |
+          docker compose --env-file .env -f airflow/docker-compose.yml down -v

@@ -62,3 +62,32 @@ def calculate_sales(quantity: Any, unit_price: Any, discount_pct: Any = 0) -> tu
     gross = (Decimal(qty) * price).quantize(cents, rounding=ROUND_HALF_UP)
     net = (gross * (Decimal("1") - discount / Decimal("100"))).quantize(cents, rounding=ROUND_HALF_UP)
     return gross, net, discount
+
+
+def calculate_sales_from_discount_amount(
+    quantity: Any, unit_price: Any, discount_amount: Any = 0
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Calculate sales when discount_amount is an absolute line-level amount.
+
+    Returns (gross, discount_amount, net, derived_discount_pct).
+    """
+    qty = int(quantity)
+    price = as_decimal(unit_price, field="unit_price")
+    discount = as_decimal(discount_amount or 0, field="discount_amount")
+    if qty <= 0:
+        raise ValueError("quantity must be greater than zero")
+    if price < 0:
+        raise ValueError("unit_price cannot be negative")
+    cents = Decimal("0.01")
+    gross = (Decimal(qty) * price).quantize(cents, rounding=ROUND_HALF_UP)
+    discount = discount.quantize(cents, rounding=ROUND_HALF_UP)
+    if discount < 0:
+        raise ValueError("discount_amount cannot be negative")
+    if discount > gross:
+        raise ValueError("discount_amount cannot exceed gross line sales")
+    net = (gross - discount).quantize(cents, rounding=ROUND_HALF_UP)
+    discount_pct = (
+        (discount / gross * Decimal("100")).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        if gross > 0 else Decimal("0.0000")
+    )
+    return gross, discount, net, discount_pct

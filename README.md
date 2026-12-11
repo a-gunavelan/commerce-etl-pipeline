@@ -4,6 +4,7 @@
 ![Python](https://img.shields.io/badge/Python-3.14-blue)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED)
+![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4.0-017CEE?logo=apacheairflow&logoColor=white)
 ![Status](https://img.shields.io/badge/Project-In%20Development-orange)
 
 ---
@@ -1227,7 +1228,7 @@ Customer and product source attributes are retained in JSONB so additive source 
 
 ### SCD Type 2 and fact semantics
 
-The dimension loader rebuilds effective end dates from the durable staged source-version history, keeps surrogate keys for an existing `(business key, effective_from)` version, and enforces at most one current version per business key. Repeated batch snapshots are deduplicated by source key and `updated_at`. Facts resolve customer and product surrogate keys as of the order timestamp. The fact grain is one order item. Gross sales are `quantity * unit_price`; net sales apply `discount_pct` (or the supported `discount_percent` / `discount` alias) as a percentage from 0 to 100.
+The dimension loader rebuilds effective end dates from the durable staged source-version history, keeps surrogate keys for an existing `(business key, effective_from)` version, and enforces at most one current version per business key. Repeated batch snapshots are deduplicated by source key and `updated_at`. Facts resolve customer and product surrogate keys as of the order timestamp. The fact grain is one order item. In this source system, `discount_amount` is an absolute monetary discount for the entire order-item line: `gross_sales_amount = quantity * unit_price`; `net_sales_amount = gross_sales_amount - discount_amount`. The warehouse also stores a derived `discount_pct` for analysis; it is calculated from `discount_amount / gross_sales_amount * 100`, not used as the source discount value.
 
 ### Transaction and recovery boundary
 
@@ -1287,3 +1288,121 @@ The repository keeps exactly four lifecycle shell scripts:
 
 Do not create a new shell script for each milestone. Add future automation to one of these four lifecycle scripts.
 <!-- END FINAL COMMERCE ETL IMPLEMENTATION -->
+
+<!-- BEGIN PRODUCTION ORCHESTRATION -->
+
+## Production orchestration and repository completion
+
+### Airflow deployment
+
+The project uses Apache Airflow 3.4.0 with Python 3.14, a PostgreSQL 16 metadata database, the LocalExecutor, and the FAB authentication manager. The daily DAG is `commerce_incremental_etl`, scheduled for 02:00 Asia/Kolkata with catchup disabled, one active DAG run, a three-hour timeout, and two retries with exponential backoff. It calls the same `etl.pipeline.incremental_pipeline.run_pipeline` function used by the command-line runner; the DAG does not duplicate ETL business logic.
+
+The workflow performs source/warehouse connection preflight, runs the ETL, checks returned quality results, and confirms the matching run ID is durably recorded as `SUCCESS` in `audit.etl_run_history`. Optional failure notifications can be enabled with `AIRFLOW_ALERT_WEBHOOK_URL`. The DAG is created paused and must be reviewed before unpausing.
+
+Airflow runs in a separate Docker Compose project and has its own metadata database volume. It connects to the existing source and warehouse PostgreSQL containers via `host.docker.internal` and their published host ports. Stopping Airflow does not stop or reset the commerce databases. Codespaces is a development environment and may stop when idle; a truly always-on daily schedule requires moving this Compose deployment to an always-on Linux/cloud host.
+
+### Airflow commands
+
+```bash
+make airflow-help
+make airflow-validate
+make airflow-up
+make airflow-status
+make airflow-list
+```
+
+Open forwarded port 8080 in Codespaces to access the Airflow UI. Use the generated local administrator credentials stored in `.env`; never commit or share `.env`. After reviewing the DAG and confirming database access, enable its schedule with `make airflow-unpause`. Stop scheduled runs with `make airflow-pause`. Stop only Airflow services, retaining its metadata volume, with `make airflow-down`.
+
+A normal manual run can be triggered with `make airflow-trigger`. A controlled replay can be requested with `make airflow-trigger-replay AIRFLOW_REPLAY_FROM=2026-01-01T00:00:00+00:00`. The replay timestamp must include a timezone offset.
+
+### Temporal source-data integrity
+
+The data-platform bootstrap now runs an idempotent source repair after synthetic data generation. For this synthetic dataset, customer and product `created_at` values are moved to one microsecond before the earliest related order when a generated transaction would otherwise predate entity creation. `updated_at` is advanced so the correction is visible to incremental extraction. A separate SQL quality gate fails if this chronology is violated. This is a synthetic-data consistency rule, not a general production rule for real businesses; for production source systems, the source's authoritative customer/product lifecycle timestamps must be preserved and data-quality exceptions investigated rather than silently rewritten.
+
+### GitHub Actions CI
+
+`.github/workflows/ci.yml` runs unit tests, bootstraps isolated PostgreSQL source and warehouse services, runs integration and end-to-end recovery tests, builds the Airflow image, and validates DAG imports. CI uses ephemeral test databases and removes their volumes after the job. It does not access the developer's Codespaces database or `.env`.
+
+### Four-script lifecycle policy
+
+The repository continues to use exactly four permanent project shell scripts:
+
+1. `scripts/01_repository_setup.sh` — repository and Python environment setup.
+2. `scripts/02_data_platform.sh` — database lifecycle, SQL migrations, source seeding, temporal repair and source-quality validation.
+3. `scripts/03_build_etl_application.sh` — ETL application, warehouse model, loaders, quality checks and tests.
+4. `scripts/04_project_operations.sh` — test, database, quality and ETL run commands.
+
+Airflow configuration is kept in `airflow/`, its workflow in `dags/`, the root `Makefile` includes `airflow/Makefile`, and CI lives in `.github/workflows/`. The one-time installer used to create these files can be removed after successful execution; it is not a fifth lifecycle script.
+
+### Readiness and deployment limitations
+
+A successful build or DAG import check does not, by itself, prove a production deployment. Before describing the system as production-ready, verify: (1) `make airflow-validate` passes; (2) Airflow services reach healthy/running state; (3) a manually triggered DAG run completes with a matching `SUCCESS` warehouse audit row; (4) a second scheduled/manual execution remains idempotent; (5) a deliberate failure is retried without advancing watermarks incorrectly; and (6) GitHub Actions passes on the repository's default branch. Codespaces stopping when idle prevents it from serving as an always-on scheduler host.
+
+Official references: [Apache Airflow 3.4.0 release notes](https://airflow.apache.org/docs/apache-airflow/3.4.0/release_notes.html), [Airflow supported Python and metadata database versions](https://airflow.apache.org/docs/apache-airflow/3.4.0/installation/prerequisites.html), [Airflow Docker Compose deployment](https://airflow.apache.org/docs/apache-airflow/3.4.0/howto/docker-compose/index.html), and [Airflow FAB authentication manager](https://airflow.apache.org/docs/apache-airflow-providers-fab/stable/auth-manager/webserver-authentication.html).
+<!-- END PRODUCTION ORCHESTRATION -->
+
+<!-- PROJECT_VERSIONS_START -->
+## Software versions and application stack
+
+Version inventory last refreshed: **2026-12-11T17:31:40Z** (UTC).
+
+### Core development toolchain
+
+| Component | Detected version | Detection source |
+|---|---|---|
+| Python (project interpreter) | 3.14.2 | /workspaces/commerce-etl-pipeline/.venv/bin/python |
+| Git | git version 2.56.0 | Codespace CLI |
+| Docker Engine (client) | Docker version 29.9.2-2, build a82e528901260c8df6073311379eac65f92db204 | Codespace CLI |
+| Docker Compose | Docker Compose version v5.6.1 | Docker Compose CLI |
+| Docker Engine (server) | 29.9.2-2 | Docker daemon |
+
+### Database and orchestration runtime
+
+| Component | Detected runtime version | Detection source |
+|---|---|---|
+| Source PostgreSQL server | postgres (PostgreSQL) 16.16 | source-db container |
+| Warehouse PostgreSQL server | postgres (PostgreSQL) 16.16 | warehouse-db container |
+| Airflow metadata PostgreSQL server | postgres (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1) | airflow-db container |
+| Apache Airflow | 2026-12-11T17:31:39.831622Z [warning  ] FileType is deprecated. Simply open files after parsing arguments. [py.warnings] category=PendingDeprecationWarning filename=/home/airflow/.local/lib/python3.14/site-packages/airflow/cli/cli_config.py lineno=662 | airflow-api-server container |
+| Airflow container Python | Python 3.14.10 | airflow-api-server container |
+| Airflow Dockerfile base image | apache/airflow:3.4.0-python3.14 | airflow/Dockerfile |
+
+### Container image declarations
+
+| Platform | Compose service | Declared image |
+|---|---|---|
+| Data platform | source-db | postgres:16-alpine |
+| Data platform | warehouse-db | postgres:16-alpine |
+| Airflow platform | airflow-db | postgres:16 |
+| Airflow platform | airflow-init | commerce-airflow:3.4.0-python3.14 |
+| Airflow platform | airflow-api-server | commerce-airflow:3.4.0-python3.14 |
+| Airflow platform | airflow-scheduler | commerce-airflow:3.4.0-python3.14 |
+| Airflow platform | airflow-dag-processor | commerce-airflow:3.4.0-python3.14 |
+| Airflow platform | airflow-triggerer | commerce-airflow:3.4.0-python3.14 |
+
+### Python dependencies
+
+| Dependency group | Package | Detected in project .venv | Declared requirement |
+|---|---|---|---|
+| Runtime dependency | pandas | 3.1.2 | >=2.2,<4.0 |
+| Runtime dependency | SQLAlchemy | 2.1.10 | >=2.0,<3.0 |
+| Runtime dependency | psycopg | 3.3.10 | >=3.2,<4.0 |
+| Runtime dependency | requests | 2.34.2 | >=2.32,<3.0 |
+| Runtime dependency | python-dotenv | 1.2.4 | >=1.0,<2.0 |
+| Runtime dependency | PyYAML | 6.0.4 | >=6.0,<7.0 |
+| Runtime dependency | Faker | 40.69.0 | >=30.0 |
+| Development dependency | pytest | 9.2.0 | >=8.0,<10.0 |
+| Airflow dependency | apache-airflow-providers-fab | 3.10.2 | Unpinned |
+
+### GitHub Actions
+
+| Workflow | Declared action reference |
+|---|---|
+| ci.yml | actions/checkout@v7 |
+| ci.yml | actions/setup-python@v7 |
+| ci.yml | actions/checkout@v7 |
+| ci.yml | actions/setup-python@v7 |
+
+**Versioning note:** This is an environment snapshot captured from the current Codespace, project virtual environment, Docker Compose declarations, and running containers where available. `Not detected` means the component was not available for runtime inspection at capture time; it does not imply that the component is absent from the repository. Declared dependency constraints are shown separately from detected installed versions. This script does not upgrade packages or change dependency pins.
+
+<!-- PROJECT_VERSIONS_END -->

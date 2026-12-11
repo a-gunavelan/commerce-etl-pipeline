@@ -243,3 +243,6 @@ logs/*.log
 # Generated data quality reports
 logs/*.csvlogs/*
 !logs/.gitkeep
+logs/airflow/
+airflow/config/
+airflow/.cache/

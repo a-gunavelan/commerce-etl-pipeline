@@ -1,0 +1,187 @@
+{
+  "captured_at_utc": "2026-12-11T17:31:40Z",
+  "project_interpreter": "/workspaces/commerce-etl-pipeline/.venv/bin/python",
+  "core_toolchain": [
+    {
+      "component": "Python (project interpreter)",
+      "version": "3.14.2",
+      "source": "/workspaces/commerce-etl-pipeline/.venv/bin/python"
+    },
+    {
+      "component": "Git",
+      "version": "git version 2.56.0",
+      "source": "Codespace CLI"
+    },
+    {
+      "component": "Docker Engine (client)",
+      "version": "Docker version 29.9.2-2, build a82e528901260c8df6073311379eac65f92db204",
+      "source": "Codespace CLI"
+    },
+    {
+      "component": "Docker Compose",
+      "version": "Docker Compose version v5.6.1",
+      "source": "Docker Compose CLI"
+    },
+    {
+      "component": "Docker Engine (server)",
+      "version": "29.9.2-2",
+      "source": "Docker daemon"
+    }
+  ],
+  "runtime_services": [
+    {
+      "component": "Source PostgreSQL server",
+      "version": "postgres (PostgreSQL) 16.16",
+      "source": "source-db container"
+    },
+    {
+      "component": "Warehouse PostgreSQL server",
+      "version": "postgres (PostgreSQL) 16.16",
+      "source": "warehouse-db container"
+    },
+    {
+      "component": "Airflow metadata PostgreSQL server",
+      "version": "postgres (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1)",
+      "source": "airflow-db container"
+    },
+    {
+      "component": "Apache Airflow",
+      "version": "2026-12-11T17:31:39.831622Z [warning  ] FileType is deprecated. Simply open files after parsing arguments. [py.warnings] category=PendingDeprecationWarning filename=/home/airflow/.local/lib/python3.14/site-packages/airflow/cli/cli_config.py lineno=662",
+      "source": "airflow-api-server container"
+    },
+    {
+      "component": "Airflow container Python",
+      "version": "Python 3.14.10",
+      "source": "airflow-api-server container"
+    },
+    {
+      "component": "Airflow Dockerfile base image",
+      "version": "apache/airflow:3.4.0-python3.14",
+      "source": "airflow/Dockerfile"
+    }
+  ],
+  "compose_images": [
+    {
+      "group": "Data platform",
+      "service": "source-db",
+      "version": "postgres:16-alpine",
+      "source": "scripts/docker-compose.yml"
+    },
+    {
+      "group": "Data platform",
+      "service": "warehouse-db",
+      "version": "postgres:16-alpine",
+      "source": "scripts/docker-compose.yml"
+    },
+    {
+      "group": "Airflow platform",
+      "service": "airflow-db",
+      "version": "postgres:16",
+      "source": "airflow/docker-compose.yml"
+    },
+    {
+      "group": "Airflow platform",
+      "service": "airflow-init",
+      "version": "commerce-airflow:3.4.0-python3.14",
+      "source": "airflow/docker-compose.yml"
+    },
+    {
+      "group": "Airflow platform",
+      "service": "airflow-api-server",
+      "version": "commerce-airflow:3.4.0-python3.14",
+      "source": "airflow/docker-compose.yml"
+    },
+    {
+      "group": "Airflow platform",
+      "service": "airflow-scheduler",
+      "version": "commerce-airflow:3.4.0-python3.14",
+      "source": "airflow/docker-compose.yml"
+    },
+    {
+      "group": "Airflow platform",
+      "service": "airflow-dag-processor",
+      "version": "commerce-airflow:3.4.0-python3.14",
+      "source": "airflow/docker-compose.yml"
+    },
+    {
+      "group": "Airflow platform",
+      "service": "airflow-triggerer",
+      "version": "commerce-airflow:3.4.0-python3.14",
+      "source": "airflow/docker-compose.yml"
+    }
+  ],
+  "python_dependencies": [
+    {
+      "name": "pandas",
+      "requirement": ">=2.2,<4.0",
+      "group": "Runtime dependency",
+      "detected": "3.1.2"
+    },
+    {
+      "name": "SQLAlchemy",
+      "requirement": ">=2.0,<3.0",
+      "group": "Runtime dependency",
+      "detected": "2.1.10"
+    },
+    {
+      "name": "psycopg",
+      "requirement": ">=3.2,<4.0",
+      "group": "Runtime dependency",
+      "detected": "3.3.10"
+    },
+    {
+      "name": "requests",
+      "requirement": ">=2.32,<3.0",
+      "group": "Runtime dependency",
+      "detected": "2.34.2"
+    },
+    {
+      "name": "python-dotenv",
+      "requirement": ">=1.0,<2.0",
+      "group": "Runtime dependency",
+      "detected": "1.2.4"
+    },
+    {
+      "name": "PyYAML",
+      "requirement": ">=6.0,<7.0",
+      "group": "Runtime dependency",
+      "detected": "6.0.4"
+    },
+    {
+      "name": "Faker",
+      "requirement": ">=30.0",
+      "group": "Runtime dependency",
+      "detected": "40.69.0"
+    },
+    {
+      "name": "pytest",
+      "requirement": ">=8.0,<10.0",
+      "group": "Development dependency",
+      "detected": "9.2.0"
+    },
+    {
+      "name": "apache-airflow-providers-fab",
+      "requirement": "Unpinned",
+      "group": "Airflow dependency",
+      "detected": "3.10.2"
+    }
+  ],
+  "github_actions": [
+    {
+      "workflow": "ci.yml",
+      "action": "actions/checkout@v7"
+    },
+    {
+      "workflow": "ci.yml",
+      "action": "actions/setup-python@v7"
+    },
+    {
+      "workflow": "ci.yml",
+      "action": "actions/checkout@v7"
+    },
+    {
+      "workflow": "ci.yml",
+      "action": "actions/setup-python@v7"
+    }
+  ]
+}
