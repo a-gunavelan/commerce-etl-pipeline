@@ -1,0 +1,59 @@
+name: commerce-etl-ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    services:
+      source-db:
+        image: postgres:16
+        env:
+          POSTGRES_DB: commerce_source
+          POSTGRES_USER: etl_user
+          POSTGRES_PASSWORD: ci_source_password
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U etl_user -d commerce_source"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      warehouse-db:
+        image: postgres:16
+        env:
+          POSTGRES_DB: commerce_warehouse
+          POSTGRES_USER: etl_user
+          POSTGRES_PASSWORD: ci_warehouse_password
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U etl_user -d commerce_warehouse"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DB_USER: etl_user
+      SOURCE_DB_PASSWORD: ci_source_password
+      WAREHOUSE_DB_PASSWORD: ci_warehouse_password
+      SOURCE_DB_HOST: localhost
+      SOURCE_DB_PORT: 5433
+      SOURCE_DB_NAME: commerce_source
+      WAREHOUSE_DB_HOST: localhost
+      WAREHOUSE_DB_PORT: 5434
+      WAREHOUSE_DB_NAME: commerce_warehouse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Compile application
+        run: PYTHONPATH=src python -m compileall -q src tests dags
+      - name: Run unit tests
+        run: PYTHONPATH=src pytest tests/unit -q
+      - name: Verify PostgreSQL connectivity
+        run: PYTHONPATH=src pytest tests/test_database_connection.py -q

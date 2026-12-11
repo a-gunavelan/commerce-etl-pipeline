@@ -1,0 +1,18 @@
+# Data quality expectations; executable checks will be implemented in src/etl/quality.
+source:
+  customers:
+    primary_key: customer_id
+    required_columns: [customer_id, email, created_at, updated_at]
+  products:
+    primary_key: product_id
+    required_columns: [product_id, product_name, price, created_at, updated_at]
+  orders:
+    primary_key: order_id
+    required_columns: [order_id, customer_id, order_date, status, updated_at]
+  order_items:
+    primary_key: order_item_id
+    required_columns: [order_item_id, order_id, product_id, quantity, unit_price]
+warehouse:
+  require_unique_business_keys: true
+  require_valid_dimension_references: true
+  require_non_negative_measures: true

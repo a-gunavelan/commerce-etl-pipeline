@@ -1176,3 +1176,114 @@ All major engineering changes must be reflected in this document.
 The documentation must always distinguish between what is implemented, what has been tested and what remains planned.
 
 **End of Engineering Guide**
+
+<!-- BEGIN GENERATED ETL MILESTONE STATUS -->
+## Current Implementation Status
+
+| Component | Status |
+|---|---|
+| Repository structure and project scaffold | Created |
+| PostgreSQL source and warehouse databases | Configured |
+| Synthetic source data generation and source quality checks | Implemented and verified |
+| ETL metadata and staging table setup | Initialized |
+| Centralized database configuration and connection manager | Implemented and verified; 4 configuration tests and 2 database integration tests passed |
+| Watermark management | Implemented and unit-tested; timestamp overlap and guarded advancement |
+| Incremental source extraction | Implemented and unit-tested; fixed source upper bound and keyset-paginated batches |
+| Source-to-staging batch loading | Implemented and unit-tested; batch-scoped idempotent upserts |
+
+The staging loader introspects the staging table columns, validates incoming row shape, and loads batches into the matching allow-listed staging table. Reusing the same batch UUID and source primary key performs an upsert rather than creating a duplicate. The loader does not commit; transaction ownership remains with the pipeline so staging, warehouse writes, and watermark advancement can be coordinated in one warehouse transaction.
+
+Next implementation milestone: staging-to-warehouse transformations and dimensional model loading.
+
+## Remaining implementation sequence
+
+1. **Dimensional model:** finalize the source-to-warehouse column contract; create `dim_date`, customer and product dimensions, and the order-item fact table.
+2. **SCD Type 2:** maintain effective-dated customer and product history, attribute hashes, exactly one current row per business key, and late-arriving change handling.
+3. **Fact loading:** load one row per source order item; resolve the correct dimension versions; calculate gross and net sales using the agreed source discount semantics; make retries idempotent.
+4. **Warehouse quality:** validate uniqueness, required attributes, referential integrity, SCD current-row rules, source-to-target row counts, and sales reconciliation.
+5. **Transactional orchestration:** coordinate run history, extraction, staging, dimensions, facts, quality checks and watermark advancement. Advance each watermark only in the same warehouse transaction that commits the corresponding successful target changes.
+6. **Operations and recovery:** add entity-level reruns, bounded batch recovery, structured logs, run metrics, and clear failure states.
+7. **Airflow and CI:** make the DAG call the same tested Python pipeline entry point; add GitHub Actions for unit and integration tests. Keep orchestration code free of business logic.
+
+The four shell scripts are lifecycle tools only. Application logic, SQL migrations, tests and the Airflow DAG remain in their respective source folders. No additional shell scripts should be introduced for individual milestones.
+<!-- END GENERATED ETL MILESTONE STATUS -->
+
+<!-- BEGIN FINAL COMMERCE ETL IMPLEMENTATION -->
+
+## Final Warehouse and Orchestration Implementation
+
+### Dimensional model
+
+The warehouse model is created in the `warehouse` schema:
+
+| Table | Grain / purpose |
+|---|---|
+| `warehouse.dim_customers` | Customer SCD Type 2 history; one row per customer version |
+| `warehouse.dim_products` | Product SCD Type 2 history; one row per product version |
+| `warehouse.dim_date` | One row per calendar date |
+| `warehouse.fact_order_items` | One row per source `order_item_id` |
+
+Customer and product source attributes are retained in JSONB so additive source columns do not require a dimension DDL change. The typed business keys, surrogate keys, validity intervals, and hashes are available as normal relational columns. The three reporting views are `warehouse.v_daily_sales`, `warehouse.v_product_sales`, and `warehouse.v_customer_sales`.
+
+### SCD Type 2 and fact semantics
+
+The dimension loader rebuilds effective end dates from the durable staged source-version history, keeps surrogate keys for an existing `(business key, effective_from)` version, and enforces at most one current version per business key. Repeated batch snapshots are deduplicated by source key and `updated_at`. Facts resolve customer and product surrogate keys as of the order timestamp. The fact grain is one order item. Gross sales are `quantity * unit_price`; net sales apply `discount_pct` (or the supported `discount_percent` / `discount` alias) as a percentage from 0 to 100.
+
+### Transaction and recovery boundary
+
+Source extraction uses a read-only repeatable-read snapshot and does not mutate source data. Staging upserts, SCD2 reconciliation, date/fact loading, warehouse quality gates, watermark advancement, and marking the audit run successful execute in one warehouse transaction. A failure rolls back those warehouse changes; the pipeline then records the run as `FAILED` in a separate transaction. The source and warehouse databases are separate PostgreSQL databases, so a distributed transaction is not claimed or required: source reads are read-only, and the checkpoint is committed atomically with target state in the warehouse.
+
+The source system must maintain `updated_at` on every update. Because this OLTP source exposes current row state rather than a CDC log, changes made multiple times between ETL runs cannot all be reconstructed as separate historical versions; use CDC or an append-only change feed when every intermediate change must be retained. The current design does not capture hard deletes; use source soft-delete flags or a deletion feed before claiming delete propagation. The overlap window intentionally re-reads recent rows, and downstream writes are idempotent.
+
+### Run the completed pipeline
+
+Apply all source and warehouse migrations, start the databases, generate source data, and run source checks:
+
+```bash
+bash scripts/02_data_platform.sh bootstrap
+```
+
+Run unit and database connection tests:
+
+```bash
+bash scripts/04_project_operations.sh test
+```
+
+Run the incremental pipeline:
+
+```bash
+bash scripts/04_project_operations.sh run
+```
+
+Run a single entity when diagnosing a source stream, or replay source rows from a timestamp without lowering the durable watermark:
+
+```bash
+bash scripts/04_project_operations.sh run --entity customers
+bash scripts/04_project_operations.sh run --replay-from 2026-01-01T00:00:00+00:00
+```
+
+Run the opt-in live idempotency test after database bootstrap:
+
+```bash
+RUN_ETL_E2E=1 PYTHONPATH=src .venv/bin/python -m pytest tests/integration/test_incremental_pipeline.py -v
+```
+
+### Airflow and CI
+
+The Airflow DAG is `dags/commerce_etl_dag.py`. It invokes the same Python pipeline entry point, uses a one-hour schedule, disables catchup, prevents overlapping DAG runs, and retries failed runs twice with a five-minute delay. A manual DAG run can pass `{"replay_from":"2026-01-01T00:00:00+00:00"}` in its run configuration for a controlled historical replay. Set `ETL_ALERT_WEBHOOK_URL` to enable an HTTP JSON failure notification; without it, failures are logged by the callback. Install Airflow separately in its own environment using the official Airflow constraints for the selected Airflow/Python version; do not add Airflow to the ETL application's core requirements. Configure source and warehouse connection environment variables for the Airflow worker so both PostgreSQL endpoints are reachable from that worker.
+
+GitHub Actions is configured in `.github/workflows/ci.yml`. It compiles the application, runs unit tests, and verifies connections to two PostgreSQL service containers on each push and pull request.
+
+### Completion status and verification
+
+The build script creates the dimensional model, SCD Type 2 loaders, fact loader, warehouse quality gates, run tracking, transactional incremental orchestration, CLI, Airflow DAG, integration smoke test, and CI workflow. The script runs the local unit suite before updating this section. A live end-to-end run still must be executed in the Codespace after applying migrations; successful file generation or unit tests alone are not represented as live database verification.
+
+The repository keeps exactly four lifecycle shell scripts:
+
+- `scripts/01_repository_setup.sh` — bootstrap the repository and Python environment.
+- `scripts/02_data_platform.sh` — start databases, apply SQL migrations, seed source data, and run source checks.
+- `scripts/03_build_etl_application.sh` — build the ETL application and its tests (this script).
+- `scripts/04_project_operations.sh` — run tests, database operations, quality checks, and the ETL CLI.
+
+Do not create a new shell script for each milestone. Add future automation to one of these four lifecycle scripts.
+<!-- END FINAL COMMERCE ETL IMPLEMENTATION -->

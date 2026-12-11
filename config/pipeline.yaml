@@ -1,0 +1,23 @@
+# Runtime defaults for the incremental Commerce ETL pipeline.
+pipeline:
+  name: commerce_incremental_etl
+  batch_size: 1000
+  entities:
+    - customers
+    - products
+    - orders
+    - order_items
+
+incremental:
+  # The implementation will use a replay-safe cursor/overlap policy.
+  overlap_seconds: 300
+  timestamp_column: updated_at
+
+warehouse:
+  customer_dimension: dim_customers
+  product_dimension: dim_products
+  sales_fact: fact_order_items
+  fact_grain: one row per order item
+
+logging:
+  level: INFO

@@ -1,0 +1,19 @@
+check_name,actual_value,expected_value,status,details
+customer_count,1000,Exactly 1000,PASS,Total customers
+customer_null_fields,0,0 invalid records,PASS,Missing customer names or email
+duplicate_customer_emails,0,0 duplicates,PASS,Duplicate email addresses
+duplicate_customer_ids,0,0 duplicates,PASS,Duplicate customer identifiers
+duplicate_order_ids,0,0 duplicates,PASS,Duplicate order identifiers
+duplicate_product_ids,0,0 duplicates,PASS,Duplicate product identifiers
+invalid_discounts,0,0 invalid records,PASS,Discount cannot be negative or exceed gross amount
+invalid_order_quantities,0,0 invalid records,PASS,Order quantities must be positive
+invalid_order_statuses,0,0 invalid records,PASS,Unexpected order status values
+negative_product_prices,0,0 invalid records,PASS,Products with negative prices
+order_count,5000,Exactly 5000,PASS,Total orders
+order_item_count,12529,Between 10000 and 15000,PASS,Total order items
+order_null_fields,0,0 invalid records,PASS,Missing order dates or statuses
+orphan_order_customers,0,0 orphan records,PASS,Orders without valid customers
+orphan_order_items,0,0 orphan records,PASS,Order items without valid orders
+orphan_order_products,0,0 orphan records,PASS,Order items without valid products
+product_count,200,Exactly 200,PASS,Total products
+product_null_fields,0,0 invalid records,PASS,Missing product names or categories

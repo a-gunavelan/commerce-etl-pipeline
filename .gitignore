@@ -241,4 +241,5 @@ logs/*.log
 !.env.example
 
 # Generated data quality reports
-logs/*.csv
+logs/*.csvlogs/*
+!logs/.gitkeep
