@@ -67,6 +67,7 @@ packages = [
     "python-dotenv",
     "PyYAML",
     "pytest",
+    "Faker",
 ]
 
 for package in packages:
